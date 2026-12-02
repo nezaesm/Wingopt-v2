@@ -1,0 +1,248 @@
+# Step 4 benchmark and L0-4 correction
+
+Updated 2026-09-08. **Revised Step 4 diagnostics complete; aerodynamic validation remains open.**
+User-approved preliminary MVP scope defers live CFD. The 2026-09-08 protocol
+below supersedes the earlier requirement to run CFD before continuing the MVP.
+The finite-wing discrepancy is corrected. Total-drag/model-form accuracy remains
+unestablished; neither ML nor optimization is qualified by this result.
+
+## What changed and why
+
+L0-3 applied an elliptic-wing lift-slope approximation and fixed span efficiency
+0.85 to the rectangular study wing. Its separate LLT comparison showed roughly
+4.0% lift error, 20.93% induced-drag error and 10.56% efficiency error. The original
+[protocol](../benchmarks/WINGOPT-SE-001-v2/llt-v1/protocol.json),
+[results](../benchmarks/WINGOPT-SE-001-v2/llt-v1/results/comparison.json) and
+[resumed results](../benchmarks/WINGOPT-SE-001-v2/llt-v1/results-resume-20260907/comparison.json)
+remain unchanged. That failure was a model limitation, not failed software tests.
+
+[Production finite-wing analysis](../backend/analysis/finite_wing.py) now solves
+spanwise circulation using full-span Fourier collocation, including even and odd
+modes. Lift and induced drag follow from that loading; efficiency is no longer
+prescribed. The [reference](../backend/validation/lifting_line.py) remains separate:
+half-span collocation using odd symmetric modes and analytic NACA camber quadrature.
+Neither implementation imports the other's solver.
+
+Both use the same linear, inviscid lifting-line theory. Agreement verifies separate
+implementations/discretizations, not independent aerodynamic model-form accuracy.
+Relations follow [MIT Lecture 8, page 2](https://web.mit.edu/16.unified/www/SPRING/fluids/Spring2008/LectureNotes/f08.pdf)
+and [MIT Lecture 9, pages 1–3](https://web.mit.edu/16.unified/www/SPRING/fluids/Spring2008/LectureNotes/f09.pdf).
+Section cl/(2*pi) supplies incidence minus zero-lift angle before downwash.
+Whole-wing CL and CDi use full span and planform area; CDi excludes profile drag.
+
+Production solves 64 and 128 modes at unit incidence. Residual must be <=1e-10;
+lift-slope and induced-drag-factor refinement changes must be <=0.01%.
+Only immutable geometry response coefficients are cached (maximum 32 entries).
+Failures propagate as failed evaluations; there is no fallback to e=0.85.
+The existing stalled placeholders remain explicitly failed, not LLT predictions.
+
+Corner checks exposed section mean-line discretization error at 6% camber and
+30% camber position. At 150/300/600 panels, whole-wing lift absolute errors were
+4.805e-5/1.201e-5/3.017e-6. Analysis now uses 300 panels; public geometry sampling
+and shape definition are unchanged. Convergence tests cover this correction.
+Viscous/transition/stall models are otherwise unchanged and uncalibrated.
+
+## Acceptance and results
+
+The [v2 protocol](../benchmarks/WINGOPT-SE-001-v2/llt-v2/protocol.json) records the
+known L0-3 failure and hashes its parent protocol. Geometry, operating points and
+limits were inherited unchanged before running L0-4: CL 5%, CDi 10%, efficiency
+5%; reference refinement 0.01%, residual 1e-10. No failure-driven tolerance tuning.
+Case: inverted NACA 4412, rectangular 1.60 m by 0.25 m, AR 6.4, 41.67 m/s,
+incidences -7/-5/-3 degrees, no sweep/twist/ground/endplates.
+
+All three points pass. Maximum relative differences: CL **0.000762%**,
+CDi **0.001525%**. Span efficiency is approximately 0.950371.
+These tiny differences are numerical consistency errors, not errors against reality.
+Reference and production resolution checks pass. Evidence flags remain
+validated=false and step4_complete=false.
+
+- [Current JSON: protocol, runtime, source hashes and refinement](../benchmarks/WINGOPT-SE-001-v2/llt-v2/results/comparison.json)
+- [Current CSV](../benchmarks/WINGOPT-SE-001-v2/llt-v2/results/comparison.csv)
+- [Comparison plot](../benchmarks/WINGOPT-SE-001-v2/llt-v2/results/comparison.png)
+- [Versioned baseline](../benchmarks/WINGOPT-SE-001-v2/llt-v2/results/baseline.json)
+
+Nominal L0-4 baseline: CL=-0.73545055, CDi=0.02830636,
+total conceptual CD=0.03669464, downforce=312.8719 N,
+drag=15.6105 N. These are model estimates, not qualified design loads.
+
+## Verification and compatibility
+
+Six new rectangular-wing regressions failed on L0-3 and passed after correction.
+Final backend gate: **186 passed, 147 existing warnings, 14.33 s**. Warnings:
+one Flask in-memory rate-limit warning and 146 joblib/NumPy deprecations.
+Focused final gate: 51 passed. Tests cover exact elliptic solutions at AR 3/6.4/12,
+refinement, reflection/scaling, zero lift, induced-drag bound, failed linear solve,
+invalid outputs, old-version rejection, and 144 corner/operating-point evaluations
+(including equivalent zero-camber cases). Existing API, force-identity, unavailable
+method and batch failure regressions pass. Independent agent review found no
+blocking defect. No frontend changes; production build was not repeated.
+
+Solver version is centrally defined as L0-4. Active datasets, models
+and results use **WINGOPT-SE-001-v2-L0-4**, preserving older namespaces.
+Baseline comparison rejects missing/old solver versions. Legacy artifacts are not
+regenerated or reused. Existing ML feature-parity tests exercise legacy files;
+they do not establish compatibility or aerodynamic validity for L0-4.
+Step 6 must regenerate labels, retrain models and record splits/provenance; Step 7
+must compare candidates against a baseline from the same qualified method.
+
+Backup: `../wingopt-step4-backup-20260907-202634/` (57 source/evidence files and
+13 archived artifact hashes). Existing work, v1 evidence and archived data/models
+are preserved. No commit or deployment.
+
+## Reproduce
+
+Use the existing backend virtual environment. Fresh installations require
+backend/requirements.txt and benchmarks/requirements.txt. From the project root:
+
+```powershell
+.\backend\venv\Scripts\python.exe -B backend/validation/benchmark.py
+.\backend\venv\Scripts\python.exe -B -m pytest backend/tests -q -p no:cacheprovider --tb=short
+```
+
+Benchmark exit 0 means screening passed; exit 2 means screening failed. Use
+`--output <new-directory>` after source/protocol changes: the writer rejects
+replacing evidence with different source hashes or protocol. Same-source reruns
+may replace output files. `--protocol` selects another protocol; running v1 against
+L0-4 correctly reports version mismatch. To reproduce L0-3 numerics, use the
+preserved backup in its own environment. Do not overwrite the v1 evidence.
+Plot generation succeeded; visual QA was unavailable because the Windows sandbox
+image helper failed. Source and result hashes, links and whitespace are checked.
+
+## Remaining evidence and next dependency
+
+A traceable [candidate viscous reference](../benchmarks/references/vinuesa2018_naca4412.json)
+is now archived from [Vinuesa et al., Table 2](https://arxiv.org/pdf/1904.07521):
+NACA 4412 section, +5 degrees, LES, trips at 10% chord on both surfaces.
+At Re=400,000: cl=0.9041, cd=0.0162; at Re=1,000,000: cl=0.9112, cd=0.0143.
+These are simulated section coefficients, not experiments or a matched B0 dataset.
+Re and transition differ from B0; finite-wing induced drag is absent. No
+interpolation or whole-wing validation claim is made.
+
+**Next dependency: a matched viscous CFD comparison under Step 5.** First freeze
+source geometry, flow/transition settings, mesh/domain/convergence checks and
+comparison tolerances; reproduce a source section case. Then assess the B0 Reynolds
+number and selected whole-wing cases before qualifying total drag. If the chosen
+solver cannot reproduce the reference trip treatment, select a compatible reference
+rather than equating fully turbulent flow with a 10%-chord trip. Section agreement
+alone cannot close the whole-wing drag gate. Step 4 remains open while this evidence
+is built; later ML/optimization and public-method guards remain in place.
+
+## 2026-09-08: preliminary MVP literature protocol (current)
+
+User approved deferring live Fluent/other CFD setup to prioritize a feedback MVP.
+This changes release scope, not the validity of L0 outputs. Earlier CFD dependency
+text above records the stronger original plan and is superseded for this MVP.
+Whole-wing total-drag validation remains open; no previous failed evidence changes.
+
+Selected source: [Vinuesa et al., Section 2 and Table 2](https://arxiv.org/html/1904.07521).
+Live source review confirmed W4 (Re 400,000, cl 0.9041, cd 0.0162) and W10
+(Re 1,000,000, cl 0.9112, cd 0.0143), both normal NACA 4412 at +5 degrees,
+with volume-forcing trips at 10% chord on both surfaces. These are spanwise-periodic
+LES section results including pressure and viscous forces, not experimental or
+finite-wing results. Exact source coordinates/trailing-edge polynomial remain
+unverified. The earlier DNS and this LES must not be mixed as identical cases.
+
+The [frozen protocol](../benchmarks/WINGOPT-SE-001-v2/literature-v1/protocol.json)
+uses the unchanged L0-4 section evaluator, normal orientation, and source Reynolds
+numbers. With project chord/viscosity, velocities are 23.376 and 58.44 m/s.
+This is an offline reference harness, not an expansion of the public case envelope.
+Compare Cl/Cd only; never whole-wing CL/CD or forces against these section data.
+
+This is a diagnostic comparison: L0 cannot reproduce the specified trip treatment,
+sets attached section pressure drag to zero, and has uncalibrated stall/transition
+models. Small differences would not establish physical accuracy. No invented
+percentage accuracy threshold is used. Archive signed/absolute/relative differences,
+transition locations, source/code/protocol hashes and failures. Keep validated=false.
+Reference points must not become both calibration and independent validation data.
+
+**Protocol-freeze status (historical):** comparisons had not run at protocol freeze.
+The execution and applicability record below supersedes that status. Reproducibility
+and an explicit limitations decision form the revised MVP gate; physical total-drag
+qualification does not. The frozen JSON retains its original frozen_not_run status
+as provenance; the result report records execution separately.
+A failed aerodynamic comparison can support an honest unvalidated workflow demo,
+but cannot support a claim of an aerodynamically superior design.
+
+This update changed documentation/reference metadata only. No solver, public guard,
+model, dataset, historical benchmark result, or frontend was changed. The previously
+recorded 186-test backend gate was not rerun for these documentation changes.
+
+
+## Literature-v1 execution and applicability decision
+
+The unchanged L0-4 section evaluator was compared with the two frozen LES rows.
+Both evaluations returned finite, nonstalled results. This is successful execution,
+not physical accuracy acceptance. No new CFD was run, no model was calibrated,
+and no percentage accuracy threshold was introduced.
+
+| Case | Re | LES cl | L0 cl | cl difference | LES cd | L0 cd | cd difference |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| W4 | 400,000 | 0.9041 | 1.003895 | +11.04% | 0.0162 | 0.010203 | -37.02% |
+| W10 | 1,000,000 | 0.9112 | 1.003895 | +10.17% | 0.0143 | 0.007476 | -47.72% |
+
+Differences are 100*(L0-reference)/abs(reference). These are diagnostic differences
+between mismatched models, not uncertainty bounds or measured B0 errors.
+L0 upper/lower transition locations are 0.2554/0.6415 chord for W4 and
+0.2851/0.6903 for W10, versus the reference trip at 0.1 chord on both surfaces.
+The unchanged thin-airfoil lift model produces the same section cl at both Re.
+L0's heuristic friction/transition model and zero explicit attached pressure drag
+are relevant model limitations, but this comparison does not isolate how much of
+the discrepancy each causes. Exact contour agreement remains unverified.
+
+**Decision:** close the revised Step 4 diagnostic/applicability gate only. Restrict
+MVP claims to an unvalidated preliminary-design workflow demonstration. These two
+points establish no validated Reynolds/incidence/design region; they do not qualify
+whole-wing drag, establish stall, or demonstrate physically better candidates.
+Future Step 6 labels must retain L0-4 and validated=false; surrogate test errors
+measure approximation of L0 only. Step 7 must compare against the same-method
+baseline, retain failures, and label any gain model-predicted. If a physical drag
+optimization claim is desired, reopen model/evidence work before making that claim.
+No public guards are unlocked by this decision.
+
+Evidence: [JSON](../benchmarks/WINGOPT-SE-001-v2/literature-v1/results/comparison.json),
+[CSV](../benchmarks/WINGOPT-SE-001-v2/literature-v1/results/comparison.csv),
+[plot](../benchmarks/WINGOPT-SE-001-v2/literature-v1/results/comparison.png).
+
+Reproduce from project root (choose a fresh output directory for each run):
+
+```powershell
+.\backend\venv\Scripts\python.exe -B backend/validation/literature_benchmark.py --output benchmarks/WINGOPT-SE-001-v2/literature-v1/results-reproduction
+```
+
+The runner archives protocol/reference provenance, runtime and code hashes; it
+rejects existing nonempty output directories. Exit 0 means all diagnostic cases
+executed successfully, not physical validation. Failed cases retain status and
+have no agreement metrics. Existing inviscid protocols/results and production
+physics remain unchanged. Backup: ../wingopt-literature-run-backup-20260908/.
+
+
+Verification for this execution: 32 focused tests passed (literature runner plus
+existing inviscid benchmark tests). Independent direct section evaluations matched
+the archived values. Artifact source hashes, 22 protected-file hashes, and local
+README/validation/requirements links passed checks. Agent reviews found no blocking
+runner or applicability issue. Full backend suite was not rerun: production paths
+were unchanged. The PNG file/header was checked, but visual inspection was blocked
+by the Windows image helper's SetTokenInformation error; visual QA remains unverified.
+No solver/model/frontend edits, training, commit or deployment occurred.
+
+
+## Step 6 offline surrogate evidence (2026-09-09)
+
+The [completed nominal-speed study](step6_surrogate_study.md) retains 1,209 attempts,
+including eight failed/stall-flagged cases. GP was selected on validation only.
+Its high-camber holdout interval coverage is poor (9.33–18.13% for nominal 90%
+intervals), so extrapolation uncertainty is not established. This closes the
+Step 6 data/evaluation gate only. Public ML remains guarded and physical
+total-drag validation remains open. Step 7 benchmarking and Step 8 preliminary closure are now complete; see below.
+
+
+## Step 8 preliminary closure (2026-09-10)
+
+The [technical report](technical_report.md) compares baseline and three fixed
+representatives from the checked Step 7 front across nine supported conditions.
+All 36 points executed and independently replayed. The lowest-drag candidate
+retains baseline load at 9/9 points with 0.302-0.827% lower L0 drag (0.4836% nominal).
+Physical total-drag uncertainty remains unquantified: physical improvement is
+inconclusive. This closes the model-relative preliminary study only. Public
+ML/optimization guards remain. Step 9 application hardening is next.

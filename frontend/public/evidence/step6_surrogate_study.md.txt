@@ -1,0 +1,107 @@
+# Step 6: offline surrogate study
+
+Completed 2026-09-09. Run `step6-full-20260909`, solver `L0-4`, contract `2`, case `WINGOPT-SE-001`, `validated=false`.
+
+## Decision
+
+Step 6's data and evaluation gate is complete. This is an unvalidated workflow demonstration at 41.67 m/s. GP was selected using the lowest validation mean per-target RMSE divided by training target standard deviation. Selection was fixed before ordinary test and region evaluation. No settings were changed using pilot or held-out errors.
+
+GP ordinary-test downforce/drag RMSE is 3.76254 N / 0.18999 N; region-holdout RMSE is 26.91021 N / 2.30458 N. GP empirical 90% intervals cover only 9.33–18.13% across targets in the high-camber region, versus 90.79–93.42% on the ordinary test. These intervals must not be treated as reliable extrapolation bounds or physical uncertainty. MLP performs better on several held-out targets; it is not retroactively selected from those outcomes.
+
+Step 7 must independently check candidates with direct L0, retain failures, and measure any surrogate benefit under fair total-cost budgets. This study demonstrates neither optimization speedup nor physical aerodynamic accuracy. Public ML remains guarded pending a separate integration gate.
+
+## Frozen method and data
+
+- [Protocol](../benchmarks/WINGOPT-SE-001-v2/surrogate-v1/protocol.json): seed 42, 1,200 Latin-hypercube designs plus nine unique anchors, four design variables, nominal speed only.
+- Membership fixed before solver evaluation; geometries grouped across incidence. Region holdout: camber >= 5%. Remaining geometry groups use approximate 70/15/15 train/validation/test fractions.
+- 1,209 raw attempts: 1,201 successful and eight failed. All eight have `reason=unconverged` and `stall_flag=1`, and belong to the region holdout. Status precedence records these as failed, so the exclusive stalled-status count is zero; this does not mean no stall flags occurred.
+- Eligible splits: 706 train, 150 validation, 152 ordinary test, 193 region holdout. The region contained 201 attempted designs; reported region regression metrics condition on 193 successes and do not measure failure prediction.
+- Every attempt remains in the raw ledger. No target-IQR filtering or feasibility filtering. X/Y StandardScaler fits training rows only; all three models use identical eligible splits.
+- Fixed GP, XGBoost and MLP settings, package versions, source/data/split hashes, units, target definitions and seeds are archived. All model fits reported zero captured warnings.
+- Symmetric empirical intervals use the higher 90th percentile of validation absolute residuals. Validation also selects the model; no formal post-selection coverage guarantee. Intervals concern surrogate approximation of L0 only.
+
+## Measured model comparison
+
+Selection scores are dimensionless; lower validation score wins. Times are measured on this machine and exclude data generation/loading unless stated. They are not end-to-end speedup evidence.
+
+| Model | Validation score | Fit seconds | Test prediction seconds | Region prediction seconds |
+| --- | ---: | ---: | ---: | ---: |
+| xgboost | 0.122016 | 1.48943 | 0.0384624 | 0.0389549 |
+| gp | 0.0374169 | 0.0845019 | 0.0293517 | 0.0319287 |
+| mlp | 0.0492549 | 0.412404 | 0.0267247 | 0.0264275 |
+
+### xgboost
+
+MAE, RMSE and interval width use target units (N for forces; dimensionless otherwise). Coverage is percent.
+
+| Split | Target | MAE | RMSE | R2 | 90% coverage | Mean interval width |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| test | Cl | 0.0185407 | 0.0239775 | 0.989186 | 93.42% | 0.0871204 |
+| test | Cd | 4.75549e-05 | 6.09066e-05 | 0.982951 | 89.47% | 0.000188819 |
+| test | Cl_Cd | 2.06361 | 2.70099 | 0.986922 | 92.76% | 9.01356 |
+| test | downforce_N | 5.77834 | 7.47279 | 0.989186 | 93.42% | 27.1518 |
+| test | drag_N | 0.429804 | 0.55809 | 0.986979 | 98.03% | 2.3244 |
+| test | efficiency | 0.263648 | 0.376953 | 0.973277 | 90.79% | 1.03322 |
+| region_holdout | Cl | 0.129539 | 0.138797 | 0.496823 | 6.218% | 0.0871204 |
+| region_holdout | Cd | 0.000177969 | 0.000193476 | 0.716504 | 15.03% | 0.000188819 |
+| region_holdout | Cl_Cd | 11.9239 | 12.7727 | 0.530233 | 4.663% | 9.01356 |
+| region_holdout | downforce_N | 40.372 | 43.2573 | 0.496823 | 6.218% | 27.1518 |
+| region_holdout | drag_N | 3.41282 | 3.79795 | 0.535496 | 8.29% | 2.3244 |
+| region_holdout | efficiency | 1.25312 | 1.35486 | 0.551122 | 7.772% | 1.03322 |
+
+### gp
+
+MAE, RMSE and interval width use target units (N for forces; dimensionless otherwise). Coverage is percent.
+
+| Split | Target | MAE | RMSE | R2 | 90% coverage | Mean interval width |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| test | Cl | 0.00512444 | 0.0120727 | 0.997258 | 92.11% | 0.0275927 |
+| test | Cd | 1.19959e-05 | 3.03251e-05 | 0.995774 | 93.42% | 6.47296e-05 |
+| test | Cl_Cd | 0.538613 | 1.34888 | 0.996738 | 90.79% | 2.7351 |
+| test | downforce_N | 1.59707 | 3.76254 | 0.997258 | 92.11% | 8.59949 |
+| test | drag_N | 0.0966221 | 0.18999 | 0.998491 | 90.79% | 0.53709 |
+| test | efficiency | 0.0582231 | 0.158988 | 0.995246 | 93.42% | 0.305612 |
+| region_holdout | Cl | 0.07046 | 0.0863453 | 0.805268 | 9.845% | 0.0275927 |
+| region_holdout | Cd | 0.000115931 | 0.000148484 | 0.833024 | 18.13% | 6.47296e-05 |
+| region_holdout | Cl_Cd | 6.73542 | 8.19977 | 0.806393 | 9.326% | 2.7351 |
+| region_holdout | downforce_N | 21.9594 | 26.9102 | 0.805268 | 9.845% | 8.59949 |
+| region_holdout | drag_N | 1.79214 | 2.30458 | 0.828969 | 10.88% | 0.53709 |
+| region_holdout | efficiency | 0.721676 | 0.872713 | 0.813755 | 10.88% | 0.305612 |
+
+### mlp
+
+MAE, RMSE and interval width use target units (N for forces; dimensionless otherwise). Coverage is percent.
+
+| Split | Target | MAE | RMSE | R2 | 90% coverage | Mean interval width |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| test | Cl | 0.0053965 | 0.00657011 | 0.999188 | 96.05% | 0.0248405 |
+| test | Cd | 1.16946e-05 | 1.46159e-05 | 0.999018 | 91.45% | 4.80628e-05 |
+| test | Cl_Cd | 0.668877 | 0.879927 | 0.998612 | 94.08% | 3.05554 |
+| test | downforce_N | 2.04964 | 2.74962 | 0.998536 | 89.47% | 9.56388 |
+| test | drag_N | 0.153922 | 0.200511 | 0.998319 | 96.71% | 0.783306 |
+| test | efficiency | 0.153825 | 0.3852 | 0.972095 | 91.45% | 0.593521 |
+| region_holdout | Cl | 0.00782707 | 0.00995031 | 0.997414 | 77.72% | 0.0248405 |
+| region_holdout | Cd | 1.89272e-05 | 2.5011e-05 | 0.995262 | 72.02% | 4.80628e-05 |
+| region_holdout | Cl_Cd | 0.926082 | 1.14743 | 0.996209 | 81.35% | 3.05554 |
+| region_holdout | downforce_N | 2.82289 | 3.70287 | 0.996313 | 81.87% | 9.56388 |
+| region_holdout | drag_N | 0.448316 | 0.630788 | 0.987187 | 56.48% | 0.783306 |
+| region_holdout | efficiency | 0.181554 | 0.229013 | 0.987175 | 80.31% | 0.593521 |
+
+## Artifacts and reproduction
+
+- [Raw attempts](../backend/data/raw/WINGOPT-SE-001-v2-L0-4/step6-full-20260909/attempts.jsonl) and adjacent protocol/completion files retain all failures and timing.
+- [Processed manifest](../backend/data/processed/WINGOPT-SE-001-v2-L0-4/step6-full-20260909/manifest.json) records schema, source/raw hashes and split membership; adjacent CSVs contain eligible rows.
+- [Metrics](../backend/results/WINGOPT-SE-001-v2-L0-4/step6-full-20260909/metrics.json), [frozen training plan](../backend/results/WINGOPT-SE-001-v2-L0-4/step6-full-20260909/training_plan.json), and [completion hashes](../backend/results/WINGOPT-SE-001-v2-L0-4/step6-full-20260909/COMPLETE.json). Adjacent prediction CSVs retain every validation/test/region truth, prediction and interval; `models/` contains offline bundles.
+
+From the project root, choose a fresh run ID; existing or partial output paths are rejected:
+
+```powershell
+.\backend\venv\Scripts\python.exe -B backend/validation/surrogate_study.py --run-id step6-reproduction --samples 1200 --seed 42
+.\backend\venv\Scripts\python.exe -B -m pytest backend/tests -q -p no:cacheprovider --tb=short
+```
+
+Recorded pilot2 verification: 89 successful attempts, 51/12/12/14 splits. Full-run verification checked all 14 completed result-file hashes, raw hashes and counts, current source provenance, disjoint split loading, bundle metadata, training-only scaler statistics, reloaded predictions and recomputed per-target RMSE on all evaluation splits, plus three direct raw-label spot checks. XGBoost CSV decimals were checked for exact native float32 round-trip; float64 and metric checks retained strict tolerances. The local verifier is `.remember/verify_step6.py` (run ID argument); its initial float64 comparison of float32 CSV values was corrected without changing saved artifacts or model settings.
+
+Full backend gate: **228 passed, 157 warnings, 21.48 s**. Warnings were one Flask in-memory rate-limit warning and 156 joblib/NumPy deprecation warnings. Independent focused review found no full-run blocker and independently verified pilot source/completion hashes. All **31** archived data/model/result/benchmark hashes in the pre-Step-6 backup matched after execution. No production physics, public guard, legacy artifact, frontend, commit or deployment change occurred during this resume.
+
+Nominal-speed surrogate accuracy is relative to the unvalidated L0 model. No off-design support, calibrated model discrepancy, demonstrated physical drag reduction, or design sign-off follows. Steps 7–11 remain open; CFD stays deferred.

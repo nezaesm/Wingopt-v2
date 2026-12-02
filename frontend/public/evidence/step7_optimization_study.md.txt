@@ -1,0 +1,60 @@
+# Step 7: offline optimization benchmark
+
+The frozen five-seed comparison is complete. Direct NSGA-II found the best checked candidate, with 0.4836% less nominal L0 drag while retaining baseline downforce. GP search did not demonstrate a full-cost benefit and remains an offline experiment. These small model-relative differences do not establish physical improvement.
+
+## Protocol and evidence
+
+Run: `step7-full-20260909`, case `WINGOPT-SE-001`, contract 2, solver L0-4, `validated=false`.
+[Protocol](../benchmarks/WINGOPT-SE-001-v2/optimization-v2/protocol.json), [run summaries](../backend/results/WINGOPT-SE-001-v2-L0-4/step7-full-20260909/runs.json), [costs](../backend/results/WINGOPT-SE-001-v2-L0-4/step7-full-20260909/costs.json), [provenance](../backend/results/WINGOPT-SE-001-v2-L0-4/step7-full-20260909/provenance.json).
+
+Four methods use seeds 11, 23, 37, 53, 71 and exactly 400 proposals each, including failures and repeats. All use the current four-variable bounds. NSGA-II minimizes drag and maximizes signed downforce, with population 40 and ten generations. Feasibility requires at least directly evaluated baseline downforce. Up to ten unique shortlisted candidates per method/seed receive direct L0 rechecks; rejected candidates are not replaced. Baseline is reported separately, not injected into search results. Negative reduction means a worse candidate than baseline; the baseline remains available as the no-change choice.
+
+Budgets are equal in proposals, not in information or direct calls. Direct methods each use 2,000 search evaluations plus 50 rechecks across five seeds. GP uses 2,000 predictions and 50 rechecks, plus its pre-existing 1,209 training attempts. An unchanged fresh Step 6 reconstruction measures that data generation, processing, three-model fitting/selection, held-out evaluation, and artifact-writing cost. Search uses the original frozen GP, not a model selected from optimization outcomes. Failures are retained: random 3, LHS 6, direct NSGA-II 37; GP predicts no failure classifier and two shortlisted designs fail direct feasibility.
+
+## Results
+
+Positive reduction is lower drag. Online time includes search and direct rechecks; each row aggregates five seeds. No statistical significance or global optimality is claimed.
+
+| Method | Median drag reduction | Range | Seeds beating baseline | Directly feasible rechecks | Median online seconds |
+|---|---:|---:|---:|---:|---:|
+| Random | -0.1347% | -0.4505% to -0.0136% | 0/5 | 50/50 | 0.2595 |
+| LHS | +0.0559% | -0.3547% to +0.3200% | 3/5 | 50/50 | 0.2591 |
+| Direct NSGA-II | +0.1713% | -1.7410% to +0.4836% | 4/5 | 50/50 | 0.2900 |
+| GP NSGA-II | -0.0573% | -1.5633% to +0.4744% | 2/5 | 48/50 | 0.2191 |
+
+Fresh training reconstruction took 7.0134 s. Median GP online cost was 0.2191 s; cold cost was 7.2325 s, or 1.6218 s when reconstruction is amortized across five searches. These exclude the separately recorded baseline/shared-loading overhead. Shared setup in `costs.json` already contains reconstruction; do not add both totals. Total benchmark wall time was 13.3076 s, including all methods, reconstruction, shared setup, and output work. These short local timings are observations, not stable service latency or a general speedup claim. GP does not justify replacing direct search on this evidence.
+
+## Best checked candidate
+
+Direct NSGA-II, seed 53: camber 4.31285338%, camber position 39.47550058% chord, thickness 10.26691909%, nominal incidence -4.71038701 degrees. Fixed span 1.60 m, chord 0.25 m, speed 41.67 m/s.
+
+| Nominal L0 estimate | Baseline | Candidate |
+|---|---:|---:|
+| Drag (N) | 15.61046087 | 15.53497610 |
+| Downforce (N) | 312.87190093 | 313.37505170 |
+
+Downforce margin is approximately +0.50315 N. Full precision remains in saved verified records. Off-design robustness is not established here; Step 8 must inspect supported conditions before making broader model-relative claims. Physical total-drag uncertainty is unquantified.
+
+## Verification and reproducibility
+
+- Backend suite: 262 passed, 157 existing warnings. Focused optimization suite: 34 passed.
+- Full benchmark verification: 20 runs, 8,000 proposals, 45 result hashes, independent shortlist/summary/seed checks, five direct reruns, all 107 pre-Step-7 protected hashes unchanged.
+- Training reconstruction verification: 1,209 attempts (1,201 successful, eight failed), 14 result hashes, reloaded predictions/scalers/splits/metrics and three direct label checks.
+- Original/reconstructed GP completion hashes, bundle hashes, complete source/data provenance, and installed dependencies are recorded. Public ML/optimization guards and production physics remain unchanged.
+- `optimization-v1` and failed pilots are retained. Pilot1 used pymoo 0.6.2 despite a 0.6.1.5 protocol; verification rejected it. Pilot2 with 0.6.1.5 failed because NumPy 2.5.2 lacks `np.row_stack`. Compatibility-only v2 pins pymoo 0.6.2; budgets/seeds/operators unchanged. Pilot3 passed before the full run. No outcomes were used to tune searches.
+
+From the repository root (choose a new run ID; existing artifacts cannot be overwritten):
+
+```powershell
+& backend/venv/Scripts/python.exe -B backend/validation/optimization_study.py --run-id step7-reproduction
+& backend/venv/Scripts/python.exe -B -m pytest backend/tests -q -p no:cacheprovider --tb=short
+```
+
+Local independent verification commands:
+
+```powershell
+& backend/venv/Scripts/python.exe -B .remember/verify_step7.py --run-id step7-full-20260909
+& backend/venv/Scripts/python.exe -B .remember/verify_step6.py step7-full-20260909-training-cost
+```
+
+The `.remember` helpers are local checkpoint tools and are Git-ignored. The runner, frozen protocol, tests, source-linked artifacts, and this report provide durable evidence. No commit, deployment, public integration, CFD run, or physical validation is implied. Step 8 is next.

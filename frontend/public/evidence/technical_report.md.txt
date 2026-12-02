@@ -1,0 +1,79 @@
+# Step 8: preliminary engineering study closure
+
+Step 8 is complete as an **unvalidated, model-relative workflow demonstration**. The lowest-drag representative retains baseline downforce at all nine checked conditions and predicts 0.302–0.827% lower L0 drag. The nominal reduction is 0.4836% (0.075485 N). Physical improvement remains **inconclusive** because physical total-drag uncertainty and model discrepancy are unquantified.
+
+## Case and evidence
+
+Case WINGOPT-SE-001, contract 2, solver L0-4, `validated=false`. The isolated inverted NACA wing has fixed span 1.60 m, chord 0.25 m and area 0.40 m². Baseline is NACA 4412 at -5 degrees, nominal speed 41.67 m/s. Density is 1.225 kg/m³; kinematic viscosity is 1.461e-5 m²/s; Reynolds number follows V*c/nu. No vehicle coupling, ground effect, yaw, flap, endplates, structural assessment or CFD is represented.
+
+- [Frozen protocol](../benchmarks/WINGOPT-SE-001-v2/engineering-v1/protocol.json)
+- [Selection and original checked records](../backend/results/WINGOPT-SE-001-v2-L0-4/step8-full-20260910/selection.json)
+- [Baseline points](../backend/results/WINGOPT-SE-001-v2-L0-4/step8-full-20260910/baseline.json), [candidate points](../backend/results/WINGOPT-SE-001-v2-L0-4/step8-full-20260910/candidates.json)
+- [Summary](../backend/results/WINGOPT-SE-001-v2-L0-4/step8-full-20260910/summary.json), [provenance](../backend/results/WINGOPT-SE-001-v2-L0-4/step8-full-20260910/provenance.json), [completion hashes](../backend/results/WINGOPT-SE-001-v2-L0-4/step8-full-20260910/COMPLETE.json)
+
+## Selection and comparison method
+
+The frozen Step 7 run contains 200 direct rechecks. Pooling successful, nominally feasible records and deduplicating designs gives a checked nondominated front of 65 points. Before off-design evaluation, select its lowest-drag, middle-index and highest-load representatives, sorted by increasing drag and decreasing signed downforce. This is the front of the checked subset, not a global Pareto front or the entire search population. No off-design result changed the selection or search settings.
+
+Use the existing checked `evaluate_design` path at speeds 30, 41.67 and 50 m/s crossed with incidence offsets -2, 0 and +2 degrees. Apply each offset to each design's own nominal incidence; the same offset represents the same perturbation, not identical absolute incidence. Reevaluate baseline at every matching speed and offset. Record derived Reynolds number, input/reference identity, solver provenance, convergence and stall status. All 36 evaluations succeeded; every point was independently rerun from saved inputs.
+
+Downforce margin = candidate signed downforce minus matching baseline signed downforce. Positive drag reduction = 100*(baseline drag - candidate drag)/baseline drag. The original hard load requirement applies at nominal conditions; the other eight load comparisons are diagnostics, not newly imposed optimization constraints. Failed comparisons would retain their records and null margins, with valid-point counts stated rather than an apparent all-condition pass.
+
+## Representative designs
+
+All designs satisfy nominal camber [0,6]%, position [30,50]% chord, thickness [10,15]% and incidence [-8,-2] degrees. Evaluation incidence stays within [-10,0] degrees. These geometric bounds do not establish manufacturability or structural feasibility.
+
+| Representative | Source | Camber % | Position % chord | Thickness % | Nominal incidence deg |
+|---|---|---:|---:|---:|---:|
+| candidate-1 | direct-53 | 4.312853 | 39.475501 | 10.266919 | -4.710387 |
+| candidate-2 | surrogate-53 | 4.514282 | 45.375879 | 10.470385 | -4.397343 |
+| candidate-3 | random-53 | 1.537830 | 39.256640 | 13.572616 | -7.996777 |
+
+## Results
+
+Baseline nominal downforce is 312.871901 N and drag is 15.610461 N. Full-precision values remain in the artifacts; displayed values are rounded.
+
+| Representative | Nominal load margin N | Nominal drag reduction % | Nine-point drag reduction range % | Minimum load margin N | Lower drag and retained load |
+|---|---:|---:|---:|---:|---:|
+| candidate-1 | +0.503151 | +0.483553 | +0.301968 to +0.827263 | +0.260792 | 9/9 |
+| candidate-2 | +5.916551 | -2.366681 | -2.667782 to -2.053746 | +3.066649 | 0/9 |
+| candidate-3 | +14.668000 | -8.319129 | -9.887465 to -7.088024 | +7.602675 | 0/9 |
+
+All three representatives retain baseline load at 9/9 points. The middle and high-load representatives trade increased drag for additional downforce; neither improves the stated drag objective. Candidate 1 is the preliminary model-relative choice. The baseline remains the no-change alternative, and no physical design recommendation follows.
+
+### Candidate 1: all supported check points
+
+| Speed m/s | Incidence offset deg | Baseline drag N | Candidate drag N | Load margin N | Drag reduction % |
+|---|---:|---:|---:|---:|---:|
+| 30.00 | -2 | 11.403230 | 11.359167 | +0.260792 | +0.386401 |
+| 30.00 | +0 | 8.309162 | 8.262994 | +0.260792 | +0.555627 |
+| 30.00 | +2 | 5.802822 | 5.754818 | +0.260792 | +0.827263 |
+| 41.67 | -2 | 21.580627 | 21.509183 | +0.503151 | +0.331057 |
+| 41.67 | +0 | 15.610461 | 15.534976 | +0.503151 | +0.483553 |
+| 41.67 | +2 | 10.774373 | 10.695361 | +0.503151 | +0.733330 |
+| 50.00 | -2 | 30.762451 | 30.669558 | +0.724421 | +0.301968 |
+| 50.00 | +0 | 22.166722 | 22.068013 | +0.724421 | +0.445304 |
+| 50.00 | +2 | 15.203963 | 15.100172 | +0.724421 | +0.682661 |
+
+## Uncertainty and decision
+
+Physical total-drag uncertainty has no defensible quantified interval here, so no signal-to-uncertainty ratio, statistical significance, or probability of real improvement can be calculated. The 0.4836% nominal gain cannot be judged larger than physical model error. Condition-to-condition variation is a deterministic operating-envelope response, not an uncertainty estimate. Nine discrete points do not prove performance throughout the continuous envelope.
+
+[Inviscid numerical checks](validation.md) establish consistency of the L0 calculation, not viscous whole-wing accuracy. The earlier section literature discrepancies have mismatched applicability and cannot serve as a transferable error bound for this candidate. [Step 6 GP residuals](step6_surrogate_study.md) measure approximation to L0, not physical uncertainty; no surrogate was used for these off-design calculations. [Step 7](step7_optimization_study.md) did not show a full-cost GP benefit. Physics validation remains open and CFD remains deferred.
+
+The preliminary study closes with reproducible baseline/candidate comparison and an explicitly inconclusive physical outcome. Public ML/optimization guards remain in place. Step 9 application hardening is next; it cannot confer physical validity on these results.
+
+## Reproduction and verification
+
+From the project root, choose a fresh output ID:
+
+```powershell
+& backend/venv/Scripts/python.exe -B backend/validation/engineering_study.py --run-id step8-reproduction
+& backend/venv/Scripts/python.exe -B -m pytest backend/tests/test_engineering_study.py -q -p no:cacheprovider --tb=short
+```
+
+The runner verifies source evidence and current physics hashes, freezes selection before off-design evaluation, refuses existing output directories, checks nominal force replay to absolute 1e-9 N, and writes completion hashes only after all stages. Existing evidence is never overwritten; interrupted runs remain incomplete. Reproduction depends on the source-linked Step 7 artifacts and recorded software environment.
+
+Verification on 2026-09-10: 276 backend tests passed with 157 existing warnings (22.63 s); final Step 8 suite passed 17 tests, including three artifact-damage cases added after the full suite. Saved-result verification independently reran all 36 points, recomputed margins/summary values, reproduced candidate selection, and verified all output/current-source hashes plus 220 protected prior artifact hashes. Focused agent review found no remaining blocker. The local Git-ignored helper is `.remember/verify_step8.py step8-full-20260910`; durable runner and tests are linked above.
+
+Production physics, Step 6/7 sources, archived outputs and public guards were preserved. No CFD, retraining, new optimization, frontend change, commit or deployment occurred.

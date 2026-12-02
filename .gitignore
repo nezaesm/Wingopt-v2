@@ -1,0 +1,79 @@
+# ── Secrets: never commit ────────────────────────────────────────────
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.cer
+*.jks
+*.keystore
+id_rsa*
+id_ed25519*
+*.secret
+secrets/
+credentials*.json
+service-account*.json
+.npmrc
+.pypirc
+.netrc
+
+# ── Environments & dependencies ──────────────────────────────────────
+.venv/
+venv/
+env/
+node_modules/
+
+# ── Build, cache, coverage ───────────────────────────────────────────
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+dist/
+build/
+*.egg-info/
+.vite/
+.vercel/
+
+# ── Runtime outputs (regenerable) ────────────────────────────────────
+*.log
+*.sqlite
+*.db
+*.joblib
+backend/results/
+backend/runtime/
+backend/uploads/
+
+# ── Local tooling / OS ───────────────────────────────────────────────
+.claude/settings.local.json
+.remember/
+.superpowers/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ── Kept local, not versioned ────────────────────────────────────────
+# Copyrighted PDFs: never commit
+reference/papers/
+# Frozen legacy benchmark (2.6k files)
+reference/xfoil-section-polar-v1/
+.agents/
+.claude/skills/
+
+# ── Not for the public repo (third-party files, internal notes) ──────
+.claude/
+skills-lock.json
+SALVAGE.md
+design-assets/
+benchmarks/
+reference/
+data/aerodynamic_data/
+data/references/
+backend/tests/test_security_boundaries.py

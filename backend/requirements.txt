@@ -1,0 +1,13 @@
+# Imports used by the salvaged modules only. Pins copied from the old backend
+# (reference/legacy_backend/requirements.txt). NeuralFoil / XFOIL deps get added
+# when the new fidelity levels are built.
+numpy==2.5.2
+scipy==1.18.1
+scikit-learn==1.9.0
+joblib==1.5.3
+pymoo==0.6.2
+pytest==9.2.0
+# API (FastAPI stub, R0)
+fastapi==0.162.5
+uvicorn[standard]==0.54.0
+httpx==0.28.1
