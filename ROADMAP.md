@@ -8,7 +8,7 @@ About 10 weeks, full-time. Each release can be shown on its own. Scope is define
 | R0 | 1 | Literature and data check (Zerihan & Zhang, Mahon & Zhang, Tyrrell 026 coordinates, Reynolds number); fix the numeric targets; repo skeleton; stub FastAPI backend serving the frontend's routes | Targets written into `PROBLEM_STATEMENT.md` (the only edit allowed); UI loads against the new backend | NACA 4412 baseline; validate against published 2D RANS instead of experiment |
 | R1 **(portfolio-ready)** | 2–3 | L0 panel method + ground image + boundary layer; CST; GA over 3 ride heights; UI Define → Explore → Optimize | L0 within 2 % of XFOIL in free air; GA beats the baseline on E; full workflow runs in the UI | Drop the boundary-layer correction to a flat-plate drag estimate and document it |
 | R2 | 4–6 | OpenFOAM: baseline case by hand, then automated case generation (gmsh/blockMesh), mesh study, validation; UI Verify step | L1 validation targets met | Validate at fewer ride heights; document the gaps |
-| R3 | 7–8 | Multi-fidelity BO + comparison runs (5 seeds); surrogate preview + sensitivities in the UI | Claim measured and plotted | Publish the ratio actually achieved |
+| R3 | 7–8 | Single-fidelity BO on L1 (5 seeds) + GA-on-L0 baseline checked in L1 (MF-BO dropped after the Step 4 test, spec v4); URANS check at h/c 0.1; surrogate preview + sensitivities in the UI | Claim measured and plotted | Report h/c 0.2 and 0.4 only if h/c 0.1 stays unverified; fewer seeds |
 | R4 | 9–10 | Report step + exports; 6–8 page technical report; README; 2-min demo video; test with 2 non-expert users | First-time user finishes in ≤ 10 min; sent to professors and reviewers | Ship without the video |
 
 ## Anti-loop rules
