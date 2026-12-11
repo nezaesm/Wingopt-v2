@@ -10,7 +10,9 @@ Units: chord 1, U 1, nu 1/Re, so forces come out directly as coefficients. Downf
 import json
 import re
 import shutil
+import os
 import subprocess
+import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -220,7 +222,44 @@ def _fields(model):
     return f
 
 
-def _system(model, iterations, procs):
+def _shear_functions(every):
+    """Wall shear on the wing sampled every `every` iterations during the run (raw x y z tau per face), so the
+    separation point of an oscillating run is averaged over the same window as the forces, not read from
+    whichever phase the last iteration happened to be in."""
+    return f"""    wallShearStress
+    {{
+        type wallShearStress;
+        libs ("libfieldFunctionObjects.so");
+        patches (wing);
+        executeControl timeStep;
+        executeInterval {every};
+        writeControl writeTime;
+    }}
+    wingShear
+    {{
+        type surfaces;
+        libs ("libsampling.so");
+        executeControl timeStep;
+        executeInterval {every};
+        writeControl timeStep;
+        writeInterval {every};
+        surfaceFormat raw;
+        interpolationScheme cell;
+        fields (wallShearStress);
+        surfaces
+        {{
+            wing
+            {{
+                type patch;
+                patches (wing);
+                interpolate false;
+            }}
+        }}
+    }}
+"""
+
+
+def _system(model, iterations, procs, shear_every=0):
     turb = TURB[model]["fields"][:-1]
     div = "".join(f"    div(phi,{q}) bounded Gauss linearUpwind grad({q});\n" for q in turb)
     solvers = "".join(f"    {q}\n    {{\n        solver smoothSolver;\n        smoother GaussSeidel;\n"
@@ -267,9 +306,9 @@ functions
         libs ("libfieldFunctionObjects.so");
         writeControl writeTime;
     }}
-}}
+{_shear_functions(shear_every) if shear_every else ""}}}
 """
-    schemes = _HEAD.format(cls="dictionary", obj="fvSchemes") + f"""ddtSchemes {{ default steadyState; }}
+    schemes =_HEAD.format(cls="dictionary", obj="fvSchemes") + f"""ddtSchemes {{ default steadyState; }}
 gradSchemes
 {{
     default Gauss linear;
@@ -316,8 +355,24 @@ relaxationFactors
             + f"numberOfSubdomains {procs};\nmethod scotch;\n"}
 
 
-def write_case(case_dir, xy, model="SpalartAllmaras", spec=MeshSpec(), iterations=8000, procs=None, meta=None):
-    """Write a complete, runnable case folder (mesh is generated in WSL by `Allrun`)."""
+def settle_script(mean_stop=None):
+    """settle.py text. mean_stop: None (band rule only, as in Steps 3-4) or dict(min_it, tol)."""
+    import inspect
+
+    s = SETTLE.replace("@MEAN_STABLE@", inspect.getsource(mean_stable))
+    ms = mean_stop or dict(min_it=0, tol=0)
+    for k, v in dict(WINDOW=SETTLE_WINDOW, CL_TOL=SETTLE_CL, CD_TOL=SETTLE_CD, MIN_IT=1000,
+                     MEAN_MIN=ms["min_it"], MEAN_TOL=ms["tol"]).items():
+        s = s.replace(f"@{k}@", str(v))
+    return s
+
+
+def write_case(case_dir, xy, model="SpalartAllmaras", spec=MeshSpec(), iterations=8000, procs=None, meta=None,
+               mean_stop=None, shear_every=0):
+    """Write a complete, runnable case folder (mesh is generated in WSL by `Allrun`).
+
+    mean_stop: also stop once the window means stop moving (see mean_stable); shear_every: sample wing wall
+    shear every n iterations so x_sep is a window mean. Both off by default (Steps 3-4 settings)."""
     d = Path(case_dir)
     if d.exists():
         shutil.rmtree(d)
@@ -334,14 +389,12 @@ def write_case(case_dir, xy, model="SpalartAllmaras", spec=MeshSpec(), iteration
         _HEAD.format(cls="dictionary", obj="momentumTransport")
         + f"simulationType RAS;\nRAS\n{{\n    model {model};\n    turbulence on;\n}}\n", newline="\n")
     procs = procs or PROCS
-    for name, text in _system(model, iterations, procs).items():
+    for name, text in _system(model, iterations, procs, shear_every).items():
         (d / "system" / name).write_text(text, newline="\n")
     (d / "Allrun").write_text(ALLRUN.replace("@PROCS@", str(procs)), newline="\n")
-    settle = SETTLE
-    for k, v in dict(WINDOW=SETTLE_WINDOW, CL_TOL=SETTLE_CL, CD_TOL=SETTLE_CD, MIN_IT=1000).items():
-        settle = settle.replace(f"@{k}@", str(v))
-    (d / "settle.py").write_text(settle, newline="\n")
+    (d / "settle.py").write_text(settle_script(mean_stop), newline="\n")
     (d / "case.json").write_text(json.dumps(dict(model=model, mesh=asdict(spec), iterations=iterations,
+                                                 mean_stop=mean_stop, shear_every=shear_every,
                                                  h=float(np.min(xy[:, 1])), **(meta or {})), indent=1))
     return d
 
@@ -373,7 +426,9 @@ foamPostProcess -solver incompressibleFluid -latestTime -funcs \
 # Stops the run once the forces have settled; endTime stays as the hard cap (then summarize flags it).
 # Criterion tested on the 5000-iteration baseline: stops at 1600, 0.002 % from the final Cl.
 SETTLE = r"""import glob, subprocess, time
+@MEAN_STABLE@
 WINDOW, CL_TOL, CD_TOL, MIN_IT = @WINDOW@, @CL_TOL@, @CD_TOL@, @MIN_IT@
+MEAN_MIN, MEAN_TOL = @MEAN_MIN@, @MEAN_TOL@   # MEAN_MIN 0: the mean-stability stop is off
 while True:
     time.sleep(20)
     f = glob.glob("postProcessing/forceCoeffs/*/forceCoeffs.dat")
@@ -385,40 +440,121 @@ while True:
     cd = [float(r[2]) for r in rows[-WINDOW:]]
     cl = [float(r[3]) for r in rows[-WINDOW:]]
     band = lambda v: (max(v) - min(v)) / abs(sum(v) / len(v))
+    how = None
     if band(cl) < CL_TOL and band(cd) < CD_TOL:
+        how = "band"
+    elif MEAN_MIN and len(rows) >= MEAN_MIN and mean_stable([float(r[3]) for r in rows],
+                                                            [float(r[2]) for r in rows], WINDOW, MEAN_TOL):
+        how = "mean"
+    if how:
         subprocess.run(["foamDictionary", "-entry", "stopAt", "-set", "writeNow", "system/controlDict"])
-        open("settled", "w").write(rows[-1][0])
+        open("settled", "w").write(rows[-1][0] + " " + how)
         break
 """
 
 
+def mean_stable(cl, cd, window, tol, n=3):
+    """True when the means of the last n consecutive windows agree pairwise within tol (relative), for both
+    Cl and Cd. Pure Python: this source is also written into settle.py, which runs in WSL without numpy.
+
+    For a steady run that keeps a periodic oscillation (separated flow at low ride height), the window mean
+    is the reported value; once it stops moving, more iterations change nothing. Checked on every Step 3/4
+    run that went past 2000 iterations: worst L/D change vs the full run 0.034 % with n=3, tol 2e-4; on 3 of
+    the 9 oscillating h/c 0.1 runs it never triggered (they would run to the cap), so it errs on running on.
+    """
+    if len(cl) < n * window:
+        return False
+    for v in (cl, cd):
+        m = [sum(v[len(v) - (k + 1) * window:len(v) - k * window]) / window for k in range(n)]
+        if any(abs(a / b - 1) >= tol for a in m for b in m):
+            return False
+    return True
+
+
+MEAN_STOP_BO = dict(min_it=2000, tol=2e-4)   # used by the optimization runs (spec v4 addendum); off by default
+
+
 # --- running and reading -------------------------------------------------------------------------
 
+# wsl.exe itself can fail transiently (service hiccup under memory pressure: seen 2026-12-10, R3 seed 1).
+# Its own failures return codes outside bash's 0-255 (e.g. 0xFFFFFFFF) and, unless WSL_UTF8=1, print
+# UTF-16 messages whose NUL bytes crashed the caller. Such launcher failures are retried; a solver that
+# started and failed is never retried (its exit code is 0-255), so real failures stay failures.
+WSL_ENV = {**os.environ, "WSL_UTF8": "1"}
+WSL_RETRIES = 3          # attempts in all
+WSL_RETRY_WAIT = 60      # s between attempts
+
+
+def _launcher_failed(returncode):
+    return not 0 <= returncode <= 255
+
+
 def _wsl(cmd, timeout=None):
-    return subprocess.run(["wsl", "-e", "bash", "-lc", cmd], capture_output=True, text=True, timeout=timeout)
+    return subprocess.run(["wsl", "-e", "bash", "-lc", cmd], capture_output=True, text=True,
+                          timeout=timeout, env=WSL_ENV, encoding="utf-8", errors="replace")
 
 
-def _wslpath(p):
-    return subprocess.run(["wsl", "-e", "wslpath", "-a", str(p)], capture_output=True, text=True).stdout.strip()
+def _wslpath(p, retries=WSL_RETRIES, wait=WSL_RETRY_WAIT):
+    """Linux path of a Windows path; retried, and checked, because an error message must never be used as a path."""
+    msg = ""
+    for i in range(retries):
+        r = subprocess.run(["wsl", "-e", "wslpath", "-a", str(p)], capture_output=True, text=True,
+                           env=WSL_ENV, encoding="utf-8", errors="replace")
+        out = r.stdout.strip()
+        if r.returncode == 0 and out.startswith("/") and "\0" not in out and "\n" not in out:
+            return out
+        msg = (r.stdout + r.stderr).replace("\0", "").strip()[:300]
+        print(f"    wslpath failed (attempt {i + 1}/{retries}, exit {r.returncode}): {msg}", flush=True)
+        if i + 1 < retries:
+            time.sleep(wait)
+    raise RuntimeError(f"wslpath failed {retries} times for {p}: {msg}")
 
 
 def run_case(case_dir, timeout=4 * 3600, summary_fn=None):
     """Copy to the Linux file system, run, copy logs and force history back. Returns the summary
     (summarize, or summary_fn for a URANS case)."""
     d = Path(case_dir)
+    launch_errors = []
+    for attempt in range(WSL_RETRIES):
+        if attempt:
+            _clear_outputs(d)
+        r = _run_once(d, timeout)
+        if not _launcher_failed(r.returncode):
+            break
+        msg = (r.stdout[-300:] + r.stderr[-300:]).replace("\0", "").strip()
+        launch_errors.append(f"exit {r.returncode}: {msg}")
+        print(f"    {d.name}: wsl.exe launcher failure (attempt {attempt + 1}/{WSL_RETRIES}, exit "
+              f"{r.returncode}): {msg[:200]}", flush=True)
+        if attempt + 1 < WSL_RETRIES:
+            time.sleep(WSL_RETRY_WAIT)
+    summary = (summary_fn or summarize)(d)
+    summary["exit"] = r.returncode
+    if launch_errors:
+        summary["launch_errors"] = launch_errors
+    (d / "result.json").write_text(json.dumps(summary, indent=1))
+    return summary
+
+
+def _clear_outputs(d):
+    """Remove anything a failed attempt may have copied back, so a retry is never summarized from stale files."""
+    for p in list(d.glob("log.*")) + [d / n for n in ("forceCoeffs.dat", "yPlus.dat", "wing_shear.xy", "settled")]:
+        p.unlink(missing_ok=True)
+    shutil.rmtree(d / "wing_shear_hist", ignore_errors=True)
+
+
+def _run_once(d, timeout):
     name = d.name
     src = _wslpath(d)
-    r = _wsl(f'rm -rf {WSL_RUNS}/{name} && mkdir -p {WSL_RUNS} && cp -r "{src}" {WSL_RUNS}/{name} '
+    return _wsl(f'rm -rf {WSL_RUNS}/{name} && mkdir -p {WSL_RUNS} && cp -r "{src}" {WSL_RUNS}/{name} '
              f'&& bash {WSL_RUNS}/{name}/Allrun; s=$?; '
              f'cd {WSL_RUNS}/{name} && cp log.* "{src}/" 2>/dev/null; '
              f'f=$(ls -d postProcessing/forceCoeffs/*/ 2>/dev/null | head -1); '
              f'[ -n "$f" ] && cp "$f"forceCoeffs.dat "{src}/forceCoeffs.dat"; '
              f'cp postProcessing/yPlus/*/yPlus.dat "{src}/yPlus.dat" 2>/dev/null; '
-             f'cp postProcessing/patchSurface*/*/patch.xy "{src}/wing_shear.xy" 2>/dev/null; exit $s', timeout=timeout)
-    summary = (summary_fn or summarize)(d)
-    summary["exit"] = r.returncode
-    (d / "result.json").write_text(json.dumps(summary, indent=1))
-    return summary
+             f'cp postProcessing/patchSurface*/*/patch.xy "{src}/wing_shear.xy" 2>/dev/null; '
+             f'[ -d postProcessing/wingShear ] && rm -rf "{src}/wing_shear_hist" && '
+             f'cp -r postProcessing/wingShear "{src}/wing_shear_hist"; '
+             f'cp settled "{src}/settled" 2>/dev/null; exit $s', timeout=timeout)
 
 
 def summarize(case_dir):
@@ -470,6 +606,19 @@ def summarize(case_dir):
         rows = np.loadtxt(shear, ndmin=2)
         if len(rows):
             out["x_sep"] = separation_point(np.loadtxt(d / "wing.xy"), rows[:, :2], rows[:, 3:5])
+            out["x_sep_from"] = "last iteration"
+    hist = d / "wing_shear_hist"
+    if (d / "wing.xy").exists() and hist.is_dir() and out.get("iterations"):
+        snaps = window_separation(np.loadtxt(d / "wing.xy"), hist, out["iterations"])
+        if snaps:
+            v = [1.0 if s is None else s for s in snaps]   # attached at a snapshot counts as 1.0
+            out.update(x_sep=None if all(s is None for s in snaps) else float(np.mean(v)),
+                       x_sep_min=float(min(v)), x_sep_max=float(max(v)), x_sep_n=len(v),
+                       x_sep_from=f"mean of {len(v)} snapshots in the last {SETTLE_WINDOW} iterations")
+    if (d / "settled").exists():
+        out["stopped_by"] = (d / "settled").read_text().split()[-1]
+    elif out.get("ok"):
+        out["stopped_by"] = "cap"
     yp = d / "yPlus.dat"
     if yp.exists():
         rows = [l.split() for l in yp.read_text().splitlines() if l and not l.startswith("#")]
@@ -682,4 +831,21 @@ def summarize_transient(case_dir, t_skip=None):
     if log.exists():
         clock = re.findall(r"ClockTime = ([\d.]+)", log.read_text(errors="ignore"))
         out["clock_s"] = float(clock[-1]) if clock else None
+    return out
+
+
+def window_separation(xy, hist_dir, last_iteration, window=SETTLE_WINDOW):
+    """x_sep at each wall-shear snapshot (hist_dir/<iteration>/wing.xy) inside the last `window` iterations."""
+    out = []
+    for sub in sorted(Path(hist_dir).iterdir(), key=lambda p: float(p.name) if p.name.replace(".", "").isdigit() else -1):
+        try:
+            it = float(sub.name)
+        except ValueError:
+            continue
+        f = next(iter(sub.glob("*.xy")), None)
+        if f is None or it <= last_iteration - window:
+            continue
+        rows = np.loadtxt(f, ndmin=2)
+        if len(rows):
+            out.append(separation_point(xy, rows[:, :2], rows[:, 3:5]))
     return out

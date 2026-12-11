@@ -44,3 +44,44 @@ Status 2026-12-09: blocked on the mesh (URANS diverges in trailing-edge wall-lay
 Allowed: "improves the predicted 2D weighted L/D over the baseline under single-fidelity BO on RANS, beyond
 mesh uncertainty (v2 safeguard 2)", and "a pre-registered test showed the cheap model cannot rank L/D near
 the ground, so multi-fidelity BO was not used". Not allowed: any claim that MF-BO reduced the cost.
+
+## Addendum A (2026-12-09, before any L1 optimization run): campaign settings and decision rules
+Implemented in `backend/optimization/sfbo.py` (header) and `backend/fidelity/rans.py`. Each item states its
+evidence; none was chosen from optimization results.
+
+1. **Targets and limits from the baseline, same pipeline.** Downforce targets and x_sep limits (section 1)
+   are computed from the baseline evaluated with exactly the optimization settings below, not typed in.
+   The rounded values in section 1 made the baseline itself infeasible (h/c 0.1: 1.515 vs 1.5148).
+   x_sep limit_i = min(v2 s6 value, baseline x_sep_i).
+2. **Iteration cap 4000** (was 8000). On all 9 Step 4 runs that hit the cap at h/c 0.1, the 500-iteration
+   mean at 4000 matches 8000 within 0.06 % on L/D; design ranking identical (Spearman 1.000).
+3. **Mean-stability stop** (in addition to the band rule): stop once three consecutive 500-iteration means
+   agree within 0.02 % (Cl and Cd), from iteration 2000. On every Step 3/4 run past 2000 iterations: worst
+   L/D change vs the full run 0.034 %; on 3 of 9 oscillating runs it never triggers (runs to the cap).
+   Off by default, so Step 3/4 settings are unchanged.
+4. **x_sep as a window mean.** Wall shear is sampled every 100 iterations; x_sep is the mean over the last
+   500 iterations (with min/max recorded), like the forces. Before, it came from the last iteration only,
+   i.e. one phase of an oscillating flow. Step 4 cases that oscillated (9, all at h/c 0.1, incl. the
+   baseline) are re-run with these settings so targets, limits and initial data are consistent.
+5. **Bounds kept at ±0.02** (v3 "final bounds set from L0"): in the L0 dry run (5 seeds), at most 20 % of
+   the top designs touch any bound, so the bounds are not binding in L0. They stay fixed for the whole
+   campaign; how often L1 designs sit at a bound is reported.
+6. **Seeds and initial designs.** 30 designs per seed. Seed 1 starts from the 12 Step 4 designs (already L1);
+   seeds >= 2 from the baseline + 9 scrambled-Sobol designs. A stop-when-stalled rule was rejected: on the L0
+   dry run it lost up to 1.1 % of final E, as large as the effect being measured.
+7. **Gate after seed 1:** best feasible E gain >= 1.5 % over the baseline -> seeds 2 and 3; otherwise stop
+   and report no significant gain within the ±0.02 space, with the binding constraints. (Evidence: Step 4
+   L1 designs span -8.6 % to +1.9 % in E, none feasible; the mesh-uncertainty bar for a claim is ~1-2 %.)
+8. **More seeds:** after 3 seeds, seeds 4-5 only if the best feasible E differs by more than 1 %.
+9. **Claims come only from finalist verification:** each seed's best design and the baseline at 8000
+   iterations on all 3 mesh levels (GCI, v2 safeguard 2) and URANS at h/c 0.1 (section 3). Values from the
+   search runs steer the search and are not reported as the result.
+
+## Addendum B (2026-12-10, during seed 1): launcher-failure handling
+No setting in Addendum A changed. A transient `wsl.exe` failure (not the solver) was recorded as a design
+failure (seed 1, design 20, h/c 0.4) and then crashed the run (details: `docs/findings/r3_seed1_L1_BO.md`).
+Rule from here on, in `fidelity/rans.py`: a `wsl.exe` failure (exit code outside bash's 0–255, solver not
+started) is retried up to 3 times, 60 s apart, and recorded in `result.json`; a solver that ran and failed
+is a result and is never retried. A design already recorded as failed only through a launcher failure is
+re-run at the failed heights only (`sfbo.py repair <seed> <k>`), keeping the first record. Designs proposed
+while the false failure was in the data are kept.
