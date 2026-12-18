@@ -11,6 +11,11 @@ About 10 weeks, full-time. Each release can be shown on its own. Scope is define
 | R3 | 7–8 | Single-fidelity BO on L1 (seed 1, gate, then 3–5 seeds; spec v4 Addendum A) + GA-on-L0 baseline checked in L1 (MF-BO dropped after the Step 4 test, spec v4); URANS check at h/c 0.1; surrogate preview + sensitivities in the UI | Claim measured and plotted | Report h/c 0.2 and 0.4 only if h/c 0.1 stays unverified; fewer seeds |
 | R4 | 9–10 | Report step + exports; 6–8 page technical report; README; 2-min demo video; test with 2 non-expert users | First-time user finishes in ≤ 10 min; sent to professors and reviewers | Ship without the video |
 
+**Status 2026-12-11:** R3 done for the claim: seeds 1–2 run (seed 3 dropped, spec v4 Addendum C), finalist
+verification and S-A cross-check done (`docs/findings/r3_verification.md`, Addendum D). Per the R3 fallback,
+the claim covers h/c 0.2 and 0.4; the URANS check is parked. Not done from R3: GA-on-L0 baseline, UI preview.
+Next: R4 write-up (README for a two-minute reader, one figure), fix the failing legacy web-app tests, then freeze.
+
 ## Anti-loop rules
 
 1. **The problem statement is frozen.** Changes go in v2; ideas go in `IDEAS.md`.

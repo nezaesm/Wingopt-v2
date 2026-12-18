@@ -85,3 +85,35 @@ started) is retried up to 3 times, 60 s apart, and recorded in `result.json`; a 
 is a result and is never retried. A design already recorded as failed only through a launcher failure is
 re-run at the failed heights only (`sfbo.py repair <seed> <k>`), keeping the first record. Designs proposed
 while the false failure was in the data are kept.
+
+## Addendum C (2026-12-11, after seed 2, before any verification case): seed 3 not run; verification rules
+1. **Seed 3 is not run** (deviation from Addendum A items 6-8, which planned 3 seeds). Seeds 1 and 2: best
+   feasible E 44.40 and 44.01, spread 0.89 % (< the 1 % rule of item 8); both end on the same active
+   constraint (h/c 0.4 downforce) at E ~44.3-44.4, best shapes within 0.012 per CST change. The seed spread
+   is below the measured mesh spread (~0.6 % downforce on the baseline) and the h/c 0.1 oscillation, so a
+   third seed would not change the conclusion; the ~7.5 h go to finalist verification instead. Consequence:
+   seed-to-seed variation rests on 2 seeds. Records: `docs/findings/r3_seed1_L1_BO.md`, `r3_seed2_L1_BO.md`.
+2. **Finalist verification rules** are fixed in `backend/optimization/sfbo.py` (verification section) before
+   any verification case: finalists = baseline + s1e25 + s2e24; 3 heights x mesh levels 1.4 / 1.0 / 0.714;
+   cap 8000 with the search's stop rules; targets per level from the baseline on that level; mesh uncertainty
+   per Celik et al. (2008), order clipped to [0.5, 2], spread fallback for oscillatory convergence; claim if the
+   fine-mesh gain exceeds the root-sum-square of the two designs' E uncertainties (v2 safeguard 2) and the
+   design is feasible on the fine mesh. URANS at h/c 0.1 and the S-A cross-check (v2 safeguard 3) remain open;
+   any claim states that.
+
+## Addendum D (2026-12-11, after verification): outcome, scope of the claim, URANS parked
+Record: `docs/findings/r3_verification.md`. No rule in Addenda A–C was changed after its data were seen.
+1. **Claim (v2 safeguard 2, applied per ride height):** s1e25 passes at h/c 0.2 (+6.2 % L/D, fine mesh, SST)
+   and h/c 0.4 (+3.0 %) and is feasible on the fine mesh. s2e24 fails at h/c 0.2 and makes no claim.
+2. **Model cross-check (v2 safeguard 3) passes:** with S-A the gain stays positive at every height
+   (+4.4 % / +2.5 % at h/c 0.2 / 0.4; E +4.7 % vs SST +5.8 %, medium mesh). The size of the gain is reported
+   as a range across the two models.
+3. **Scope, per §3 of this spec:** the URANS check did not run, so h/c 0.1 (+9.7 %) and the weighted E (+5.7 %)
+   are reported as provisional, not claimed. New evidence, reported but not used to change §3: all three
+   finalists settled at h/c 0.1 on the fine mesh, while they oscillated on the coarse and medium meshes.
+4. **URANS work is parked** (not part of R3): the claim does not need it, and the trailing-edge mesh fix is
+   open-ended. If it is resumed, first test whether the h/c 0.1 unsteadiness is resolution-driven, using the
+   fine-mesh steady solutions as references.
+5. **Mesh-convergence caveat:** baseline observed orders of 0.3–0.5 (E, h/c 0.2 drag) put the meshes outside
+   the GCI's asymptotic range. The GCI test is kept as pre-registered and reported with this caveat. The
+   main evidence is that the gain itself is stable across the three meshes (its own uncertainty 0.07 in E).

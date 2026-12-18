@@ -113,16 +113,17 @@ def _from_result(r):
 
 # --- L1 evaluation ---------------------------------------------------------------------------------
 
-def l1_case(case_dir, d, h, tag):
-    """Write and run one L1 case with the optimization settings (unless already finished)."""
+def l1_case(case_dir, d, h, tag, level=R.LEVEL, iterations=L1_ITERATIONS, timeout=4 * 3600, model=R.MODEL):
+    """Write and run one L1 case with the optimization settings (unless already finished).
+    level / iterations differ from the search settings only in finalist verification."""
     c = Path(case_dir)
     if not (c / "result.json").exists():
         if (OUT / "STOP").exists():
             raise SystemExit(f"STOP file found: paused before {c.name}. Delete results/sfbo/STOP and rerun.")
-        rans.write_case(c, R.geometry(d, h), R.MODEL, rans.MeshSpec(level=R.LEVEL), iterations=L1_ITERATIONS,
+        rans.write_case(c, R.geometry(d, h), model, rans.MeshSpec(level=level), iterations=iterations,
                         mean_stop=rans.MEAN_STOP_BO, shear_every=SHEAR_EVERY,
                         meta=dict(design=tag, h_target=h, test="sfbo"))
-        r = rans.run_case(c)
+        r = rans.run_case(c, timeout=timeout)
         print(f"    {c.name}: downforce {r.get('downforce', float('nan')):.4f} cd {r.get('cd', float('nan')):.5f} "
               f"x_sep {r.get('x_sep')} ({r.get('x_sep_min')}-{r.get('x_sep_max')}) steady {r.get('steady')} "
               f"stopped_by {r.get('stopped_by')} its {r.get('iterations')} {r.get('clock_s')} s", flush=True)
@@ -425,8 +426,267 @@ def repair(seed, k):
           f"ok {o['ok']}", flush=True)
 
 
+# --- finalist verification (spec v4 Addendum A item 9; v2 safeguard 2): the only numbers claimed -----
+#
+#   python -B optimization/sfbo.py verify plan     # no solver: finalists, cases, time estimate
+#   python -B optimization/sfbo.py verify run      # all cases (resumable; pause with results/sfbo/STOP)
+#   python -B optimization/sfbo.py verify report   # E, GCI, gain vs baseline, claim test -> verify/report.json
+#
+# Rules fixed 2026-12-11, before any verification case was run:
+# - Finalists: the baseline (d00) and the best feasible design of each finished L1 seed, as the search picked
+#   it. The list is frozen in verify/finalists.json at the first `run`; a later seed does not change it.
+# - Each finalist at h/c 0.1, 0.2, 0.4 on mesh levels 1.4 (the search mesh), 1.0, 0.714 (ratio 1.4, as the
+#   2026-12 mesh study). SST, cap 8000 (search: 4000), same band and mean-stability stops, wall shear every
+#   100 iterations. Order coarse -> medium -> fine, so an interrupted run leaves complete coarser levels.
+# - Targets and x_sep limits on each level come from the baseline on that level (as in the search).
+# - Mesh uncertainty U of a quantity (absolute, on the fine value): Celik et al. (2008) GCI_fine with safety
+#   factor 1.25 and the observed order clipped to [0.5, 2]; if the three values converge oscillatorily or the
+#   order cannot be computed, U = 1.25 x (max - min) of the three values.
+# - CLAIM (v2 safeguard 2): gain dE = E_opt - E_base on the fine mesh > sqrt(U_E,base^2 + U_E,opt^2), and the
+#   design meets every constraint on the fine mesh. Also reported, not part of the rule: U of dE itself,
+#   per-height L/D gains, and how each case stopped. h/c 0.1 values are window means of an oscillating flow;
+#   the URANS check there (spec v4 s3) is still blocked, so a claim carries that caveat. The model
+#   cross-check with S-A (v2 safeguard 3) is not part of this command.
+
+VERIFY = OUT / "verify"
+VERIFY_LEVELS = (1.4, 1.0, 1.4 ** -1)        # coarse (search mesh), medium, fine
+VERIFY_ITERATIONS = 8000
+P_CLIP = (0.5, 2.0)
+VERIFY_TIMEOUT = 10 * 3600       # fine mesh: up to ~2 s/it seen in the mesh study -> 8000 its ~4.5 h
+SEC_PER_IT = {1.4: 0.14, 1.0: 0.37, 1.4 ** -1: 0.9}   # measured: seed runs, mesh study (2026-12-05..10)
+
+
+def finalists():
+    """[baseline, best feasible of each finished L1 seed], frozen at the first verification run."""
+    f = VERIFY / "finalists.json"
+    if f.exists():
+        return json.loads(f.read_text())
+    d0 = next(d for d in R.load_designs() if d["id"] == "d00")
+    out = [dict(id="d00", ds=d0["ds"], dp=d0["dp"], inc=d0["inc"], source="baseline (Step 4 d00)")]
+    for hf in sorted(OUT.glob("l1_seed*/history.json")):
+        hist = json.loads(hf.read_text())
+        if len(hist) < BUDGET:
+            continue                                   # seed not finished
+        b = max((h for h in hist if h["feasible"]), key=lambda h: h["E"], default=None)
+        if b:
+            seed = int(hf.parent.name.removeprefix("l1_seed"))
+            out.append(dict(id=f"s{seed}e{b['k']:02d}", **b["design"],
+                            source=f"{hf.parent.name} best feasible, search E {b['E']:.4f}"))
+    return out
+
+
+def verify_case_dir(fid, h, level):
+    return VERIFY / f"v_{fid}_h{h:.3f}_L{level:.3f}"   # v_ prefix: WSL run folders stay distinct from search runs
+
+
+def verify_plan():
+    fs = finalists()
+    print(f"Finalists ({len(fs)}): " + "; ".join(f"{f['id']} inc {f['inc']:.2f} ({f['source']})" for f in fs))
+    todo = [(f["id"], h, l) for l in VERIFY_LEVELS for f in fs for h in HEIGHTS
+            if not (verify_case_dir(f["id"], h, l) / "result.json").exists()]
+    n = len(fs) * len(HEIGHTS) * len(VERIFY_LEVELS)
+    print(f"Cases: {n} ({len(todo)} to run). Levels {[round(l, 3) for l in VERIFY_LEVELS]}, cap {VERIFY_ITERATIONS}.")
+    for label, it01 in (("typical", 3000), ("worst", VERIFY_ITERATIONS)):
+        # h/c 0.2 and 0.4 settle by ~1500 iterations; h/c 0.1 oscillates: mean stop ~2000-3000, or the cap
+        sec = sum(SEC_PER_IT[l] * (it01 if h == 0.1 else 1500) for _, h, l in todo)
+        print(f"  time, {label} (h/c 0.1 at {it01} its): ~{sec / 3600:.1f} h")
+    return todo
+
+
+def verify_run():
+    VERIFY.mkdir(parents=True, exist_ok=True)
+    fs = finalists()
+    (VERIFY / "finalists.json").write_text(json.dumps(fs, indent=1))
+    verify_plan()
+    for level in VERIFY_LEVELS:
+        for f in fs:
+            for h in HEIGHTS:
+                l1_case(verify_case_dir(f["id"], h, level), f, h, f"v_{f['id']}", level=level,
+                        iterations=VERIFY_ITERATIONS, timeout=VERIFY_TIMEOUT)
+        print(f"  level {level:.3f} done {time.strftime('%Y-%m-%d %H:%M')}", flush=True)
+    verify_report()
+
+
+def mesh_uncertainty(phi, cells):
+    """phi, cells ordered fine -> coarse. Returns (U absolute on phi[0], how) per the rule above."""
+    from validation.rans_checks import gci_table
+
+    spread = 1.25 * (max(phi) - min(phi))
+    try:
+        with np.errstate(divide="ignore", invalid="ignore"):
+            g = gci_table(list(phi), list(cells))
+    except (ValueError, FloatingPointError, ZeroDivisionError):
+        g = None
+    if g is None or g["oscillatory"] or not np.isfinite(g["p"]):
+        return float(spread), "spread"
+    p = min(max(g["p"], P_CLIP[0]), P_CLIP[1])
+    return float(1.25 * abs(phi[0] - phi[1]) / (g["r21"] ** p - 1)), f"gci p {g['p']:.2f}"
+
+
+def verify_report():
+    VERIFY.mkdir(parents=True, exist_ok=True)
+    fs = finalists()
+    res, cells = {}, {}
+    for f in fs:
+        for l in VERIFY_LEVELS:
+            for h in HEIGHTS:
+                p = verify_case_dir(f["id"], h, l) / "result.json"
+                if p.exists():
+                    r = json.loads(p.read_text())
+                    res[f["id"], l, h] = dict(_from_result(r), iterations=r.get("iterations"))
+                    cells[f["id"], l, h] = r.get("cells")
+    base = fs[0]["id"]
+    levels = [l for l in VERIFY_LEVELS if all((f["id"], l, h) in res for f in fs for h in HEIGHTS)]
+    print(f"Finalist verification: {len(res)}/{len(fs) * 9} cases; complete levels {[round(l, 3) for l in levels]}")
+    out = dict(finalists=fs, levels={}, designs={})
+    for l in levels:
+        target, xsep = limits_from_baseline({h: res[base, l, h] for h in HEIGHTS})
+        out["levels"][f"{l:.3f}"] = lv = {}
+        for f in fs:
+            per = {h: res[f["id"], l, h] for h in HEIGHTS}
+            o = outcome(per, target, xsep)
+            lv[f["id"]] = dict(o, LD={str(h): per[h]["downforce"] / per[h]["cd"] for h in HEIGHTS if per[h]["ok"]},
+                               stopped_by={str(h): per[h]["stopped_by"] for h in HEIGHTS},
+                               cells=sum(cells[f["id"], l, h] or 0 for h in HEIGHTS))
+            print(f"  L{l:.3f} {f['id']:>6}: E {o['E'] if o['E'] is None else round(o['E'], 3)} feasible {o['feasible']} "
+                  f"margins {None if o['margins'] is None else [round(m, 4) for m in o['margins']]} "
+                  f"stops {[per[h]['stopped_by'] for h in HEIGHTS]}")
+    if len(levels) < 3:
+        print("  Mesh uncertainty and the claim test need all 3 levels.")
+        (VERIFY / "report.json").write_text(json.dumps(out, indent=1))
+        return out
+    fine = f"{VERIFY_LEVELS[-1]:.3f}"
+    lv = [out["levels"][f"{l:.3f}"] for l in VERIFY_LEVELS[::-1]]          # fine -> coarse
+
+    def unc(fid, key):
+        phi = [x[fid][key] for x in lv]
+        if any(v is None for v in phi):
+            return None, "failed case"
+        n = [x[fid]["cells"] for x in lv]
+        return mesh_uncertainty(phi, n)
+
+    UEb, howb = unc(base, "E")
+    for f in fs:
+        fid = f["id"]
+        UE, how = unc(fid, "E")
+        d = out["designs"][fid] = dict(E_fine=lv[0][fid]["E"], U_E=UE, U_E_how=how,
+                                       feasible_fine=lv[0][fid]["feasible"])
+        LDgain = {}
+        for h in HEIGHTS:
+            k = str(h)
+            if all(k in x[fid]["LD"] and k in x[base]["LD"] for x in lv):
+                LDgain[k] = lv[0][fid]["LD"][k] / lv[0][base]["LD"][k] - 1
+        d["LD_gain_fine"] = LDgain
+        print(f"  {fid:>6} fine: E {d['E_fine']} U_E {UE} ({how}); L/D gain by h/c "
+              f"{ {k: f'{100 * v:+.2f}%' for k, v in LDgain.items()} }")
+        if fid == base or d["E_fine"] is None or lv[0][base]["E"] is None or UE is None or UEb is None:
+            continue
+        dE = [x[fid]["E"] - x[base]["E"] for x in lv]
+        n = [x[fid]["cells"] for x in lv]
+        UdE, howdE = mesh_uncertainty(dE, n)
+        bar = float(np.hypot(UE, UEb))
+        claim = dE[0] > bar and d["feasible_fine"]
+        d.update(dE_fine=dE[0], dE_by_level=dE[::-1], gain_fine=dE[0] / lv[0][base]["E"], bar_rss=bar,
+                 U_dE=UdE, U_dE_how=howdE, claim=bool(claim))
+        per_h = {}
+        for h in HEIGHTS:                               # v2 safeguard 2: "report it at each ride height"
+            k = str(h)
+            if not all(k in x[fid]["LD"] and k in x[base]["LD"] for x in lv):
+                continue
+            lo, lb = [x[fid]["LD"][k] for x in lv], [x[base]["LD"][k] for x in lv]
+            co = [cells[fid, l, h] for l in VERIFY_LEVELS[::-1]]
+            cb = [cells[base, l, h] for l in VERIFY_LEVELS[::-1]]
+            Uo, Ub = mesh_uncertainty(lo, co)[0], mesh_uncertainty(lb, cb)[0]
+            dl = [a - b for a, b in zip(lo, lb)]
+            per_h[k] = dict(dLD_fine=dl[0], gain_fine=dl[0] / lb[0], bar_rss=float(np.hypot(Uo, Ub)),
+                            U_dLD=mesh_uncertainty(dl, co)[0], passes=bool(dl[0] > np.hypot(Uo, Ub)))
+            print(f"  {fid:>6} h/c {h}: dL/D fine {dl[0]:+.3f} ({100 * dl[0] / lb[0]:+.2f}%) vs RSS bar "
+                  f"{per_h[k]['bar_rss']:.3f} -> {'PASS' if per_h[k]['passes'] else 'FAIL'} "
+                  f"(U of dL/D {per_h[k]['U_dLD']:.3f})")
+        d["per_height_test"] = per_h
+        print(f"  {fid:>6} CLAIM TEST: dE fine {dE[0]:+.3f} ({100 * d['gain_fine']:+.2f}%) vs RSS bar {bar:.3f}; "
+              f"feasible on fine mesh {d['feasible_fine']} -> {'CLAIM HOLDS' if claim else 'NO CLAIM'} "
+              f"(U of dE itself {UdE:.3f}, {howdE}; dE coarse->fine {[round(v, 3) for v in dE[::-1]]})")
+    fine01 = {f["id"]: res[f["id"], VERIFY_LEVELS[-1], 0.1]["stopped_by"] for f in fs}
+    print(f"  Caveats: URANS check at h/c 0.1 not done, so per spec v4 s3 the claim covers h/c 0.2 and 0.4 only "
+          f"(per-height L/D gains above; E is provisional). h/c 0.1 fine-mesh stops: {fine01} (band = settled). "
+          f"S-A cross-check (v2 safeguard 3): "
+          f"{'verify/sa_report.json' if (VERIFY / 'sa_report.json').exists() else 'not run (sfbo.py verify sa)'}.")
+    (VERIFY / "report.json").write_text(json.dumps(out, indent=1))
+    return out
+
+
+# --- model cross-check (v2 safeguard 3) -------------------------------------------------------------
+#
+#   python -B optimization/sfbo.py verify sa          # 6 cases (~1.5 h), then the report below
+#   python -B optimization/sfbo.py verify sa_report
+#
+# Rules fixed 2026-12-11 20:40, after the SST verification and before any S-A case was run:
+# - Baseline (d00) and the claimed design (s1e25, the only finalist passing the SST claim test) with
+#   Spalart-Allmaras, the other model of the Step 3 validation; same geometry, medium mesh (level 1.0, the
+#   Step 3 validation mesh), cap 8000, same band and mean-stability stops, wall shear every 100 iterations.
+# - v2 safeguard 3: the gain in E must stay positive with S-A; otherwise the result is reported as
+#   model-dependent. Reported alongside (not part of the rule): per-height L/D gains, S-A vs SST gain, and
+#   whether s1e25 meets the downforce targets against the S-A baseline. One mesh level only: no S-A GCI.
+SA_MODEL, SA_LEVEL, SA_DESIGNS = "SpalartAllmaras", 1.0, ("d00", "s1e25")
+
+
+def sa_case_dir(fid, h):
+    return VERIFY / f"v_sa_{fid}_h{h:.3f}_L{SA_LEVEL:.3f}"
+
+
+def verify_sa():
+    fs = {f["id"]: f for f in finalists()}
+    for fid in SA_DESIGNS:
+        for h in HEIGHTS:
+            l1_case(sa_case_dir(fid, h), fs[fid], h, f"v_sa_{fid}", level=SA_LEVEL, iterations=VERIFY_ITERATIONS,
+                    timeout=VERIFY_TIMEOUT, model=SA_MODEL)
+    verify_sa_report()
+
+
+def verify_sa_report():
+    res = {}
+    for fid in SA_DESIGNS:
+        for h in HEIGHTS:
+            p = sa_case_dir(fid, h) / "result.json"
+            if p.exists():
+                res[fid, h] = _from_result(json.loads(p.read_text()))
+    print(f"S-A cross-check: {len(res)}/{len(SA_DESIGNS) * len(HEIGHTS)} cases")
+    if len(res) < len(SA_DESIGNS) * len(HEIGHTS):
+        return None
+    base, opt = SA_DESIGNS
+    target, xsep = limits_from_baseline({h: res[base, h] for h in HEIGHTS})
+    o = {fid: outcome({h: res[fid, h] for h in HEIGHTS}, target, xsep) for fid in SA_DESIGNS}
+    out = dict(model=SA_MODEL, level=SA_LEVEL, E={fid: o[fid]["E"] for fid in SA_DESIGNS})
+    if o[base]["E"] is None or o[opt]["E"] is None:
+        print("  a case failed: no verdict")
+        return out
+    dE = o[opt]["E"] - o[base]["E"]
+    ld = lambda fid, h: res[fid, h]["downforce"] / res[fid, h]["cd"]
+    sst_ld = lambda fid, h: (lambda r: r["downforce"] / r["cd"])(
+        json.loads((verify_case_dir(fid, h, SA_LEVEL) / "result.json").read_text()))
+    out.update(dE=dE, gain=dE / o[base]["E"], positive=bool(dE > 0), feasible_vs_sa_baseline=o[opt]["feasible"],
+               margins=o[opt]["margins"],
+               LD_gain_sa={str(h): ld(opt, h) / ld(base, h) - 1 for h in HEIGHTS},
+               LD_gain_sst={str(h): sst_ld(opt, h) / sst_ld(base, h) - 1 for h in HEIGHTS},
+               stopped_by={f"{fid} {h}": res[fid, h]["stopped_by"] for fid in SA_DESIGNS for h in HEIGHTS})
+    print(f"  S-A E: {base} {o[base]['E']:.3f}, {opt} {o[opt]['E']:.3f}; gain {dE:+.3f} ({100 * out['gain']:+.2f}%) "
+          f"-> {'GAIN POSITIVE WITH BOTH MODELS' if dE > 0 else 'MODEL-DEPENDENT (gain not positive with S-A)'}")
+    for h in HEIGHTS:
+        print(f"   h/c {h}: L/D gain S-A {100 * out['LD_gain_sa'][str(h)]:+.2f}% vs SST {100 * out['LD_gain_sst'][str(h)]:+.2f}%"
+              f" (same mesh level); stops {res[base, h]['stopped_by']}/{res[opt, h]['stopped_by']}")
+    print(f"  {opt} vs the S-A baseline's downforce and x_sep: feasible {o[opt]['feasible']}, margins "
+          f"{[round(m, 4) for m in o[opt]['margins']]}")
+    (VERIFY / "sa_report.json").write_text(json.dumps(out, indent=1))
+    return out
+
+
 if __name__ == "__main__":
     cmd = sys.argv[1]
+    if cmd == "verify":
+        {"plan": verify_plan, "run": verify_run, "report": verify_report, "sa": verify_sa,
+         "sa_report": verify_sa_report}[sys.argv[2] if len(sys.argv) > 2 else "plan"]()
+        sys.exit(0)
     if cmd == "dry":
         for s in [int(v) for v in sys.argv[2:]] or [1]:
             run("l0", s)

@@ -105,3 +105,110 @@ def test_window_separation(tmp_path):
         np.savetxt(tmp_path / str(it) / "wing.xy", rows)
     v = rans.window_separation(xy, tmp_path, 4000)
     assert len(v) == 3 and np.mean(v) == pytest.approx(0.72, abs=0.01)
+
+
+def test_mesh_uncertainty_monotone_matches_celik():
+    from validation.rans_checks import gci_table
+
+    cells = [270000, 138000, 70000]                    # fine -> coarse, ratio ~1.4
+    phi = [1.000, 1.004, 1.012]                        # monotone, observed order ~2
+    U, how = sfbo.mesh_uncertainty(phi, cells)
+    g = gci_table(phi, cells)
+    assert how.startswith("gci")
+    if sfbo.P_CLIP[0] <= g["p"] <= sfbo.P_CLIP[1]:
+        assert U == pytest.approx(g["gci_fine"] * phi[0], rel=1e-9)
+
+
+def test_mesh_uncertainty_oscillatory_and_flat_fall_back_to_spread():
+    cells = [270000, 138000, 70000]
+    U, how = sfbo.mesh_uncertainty([1.000, 1.010, 0.995], cells)
+    assert how == "spread" and U == pytest.approx(1.25 * 0.015)
+    U, how = sfbo.mesh_uncertainty([1.0, 1.0, 1.0], cells)
+    assert how == "spread" and U == 0
+
+
+def test_mesh_uncertainty_clips_a_high_order():
+    cells = [270000, 138000, 70000]
+    phi = [1.0, 1.0001, 1.02]                          # observed order far above 2 -> clipped to 2 (larger U)
+    U, how = sfbo.mesh_uncertainty(phi, cells)
+    r21 = (cells[0] / cells[1]) ** 0.5
+    assert U == pytest.approx(1.25 * 1e-4 / (r21 ** 2 - 1), rel=1e-6)
+
+
+def test_finalists_baseline_first_and_best_feasible_per_finished_seed(tmp_path, monkeypatch):
+    import json
+
+    monkeypatch.setattr(sfbo, "OUT", tmp_path)
+    monkeypatch.setattr(sfbo, "VERIFY", tmp_path / "verify")
+    d = dict(ds=[0.0] * 5, dp=[0.0] * 5, inc=3.0)
+
+    def hist(n, best_k):
+        return [dict(k=k, E=40.0 + (5 if k == best_k else 0) + (9 if k == 1 else 0), feasible=k != 1,
+                     design=d) for k in range(n)]
+
+    for seed, n in ((1, sfbo.BUDGET), (2, sfbo.BUDGET), (3, 5)):     # seed 3 unfinished: left out
+        (tmp_path / f"l1_seed{seed}").mkdir()
+        (tmp_path / f"l1_seed{seed}" / "history.json").write_text(json.dumps(hist(n, 7 if seed == 1 else 4)))
+    fs = sfbo.finalists()
+    assert [f["id"] for f in fs] == ["d00", "s1e07", "s2e04"]      # infeasible k=1 (E 49) never picked
+    assert sfbo.verify_case_dir("s1e07", 0.1, 1.4 ** -1).name == "v_s1e07_h0.100_L0.714"
+
+
+def test_verify_report_end_to_end_on_synthetic_results(tmp_path, monkeypatch):
+    """Monotone mesh convergence; the optimized design beats the baseline by 5 % at every level -> claim."""
+    import json
+
+    monkeypatch.setattr(sfbo, "OUT", tmp_path)
+    monkeypatch.setattr(sfbo, "VERIFY", tmp_path / "verify")
+    z = dict(ds=[0.0] * 5, dp=[0.0] * 5, inc=3.45)
+    fs = [dict(z, id="d00", source="b"), dict(z, id="s1e25", source="o")]
+    (tmp_path / "verify").mkdir()
+    (tmp_path / "verify" / "finalists.json").write_text(json.dumps(fs))
+    cells = {1.4: 70000, 1.0: 137000, 1.4 ** -1: 269000}
+    err = {1.4: 0.012, 1.0: 0.004, 1.4 ** -1: 0.0}                  # discretisation error shrinks with the mesh
+    for f, gain in (("d00", 1.0), ("s1e25", 1.05)):
+        for l in sfbo.VERIFY_LEVELS:
+            for h in sfbo.HEIGHTS:
+                c = sfbo.verify_case_dir(f, h, l)
+                c.mkdir(parents=True)
+                df = {0.1: 1.55, 0.2: 1.45, 0.4: 1.18}[h] * (1 + err[l]) * (1.01 if gain > 1 else 1)
+                cd = df / (1 + err[l]) / ({0.1: 27, 0.2: 45, 0.4: 54}[h] * gain)   # L/D converges too
+                c.joinpath("result.json").write_text(json.dumps(dict(
+                    ok=True, steady=True, downforce=df, cd=cd, x_sep=None, stopped_by="band", cells=cells[l],
+                    iterations=1500)))
+    out = sfbo.verify_report()
+    d = out["designs"]["s1e25"]
+    assert d["feasible_fine"] and d["claim"]
+    assert d["gain_fine"] == pytest.approx(0.05, rel=1e-6)
+    assert all(v == pytest.approx(0.05, rel=1e-6) for v in d["LD_gain_fine"].values())
+    assert d["U_E_how"].startswith("gci") and 0 < d["U_E"] < d["dE_fine"]
+    assert (tmp_path / "verify" / "report.json").exists()
+
+
+def test_verify_sa_report_sign_rule(tmp_path, monkeypatch):
+    """S-A gain positive -> 'positive'; a negative S-A gain -> not positive (model-dependent)."""
+    import json
+
+    monkeypatch.setattr(sfbo, "OUT", tmp_path)
+    monkeypatch.setattr(sfbo, "VERIFY", tmp_path / "verify")
+    z = dict(ds=[0.0] * 5, dp=[0.0] * 5, inc=3.45)
+    (tmp_path / "verify").mkdir()
+    (tmp_path / "verify" / "finalists.json").write_text(json.dumps([dict(z, id="d00"), dict(z, id="s1e25")]))
+    ld0 = {0.1: 27.0, 0.2: 45.0, 0.4: 54.0}
+
+    def write(c, df, ld):
+        c.mkdir(parents=True, exist_ok=True)
+        c.joinpath("result.json").write_text(json.dumps(dict(ok=True, steady=True, downforce=df, cd=df / ld,
+                                                            x_sep=None, stopped_by="band", cells=1)))
+
+    for sa_factor, expect in ((1.03, True), (0.98, False)):
+        for h in sfbo.HEIGHTS:
+            for fid, f in (("d00", 1.0), ("s1e25", 1.06)):
+                write(sfbo.verify_case_dir(fid, h, sfbo.SA_LEVEL), 1.5 * (1.02 if f > 1 else 1), ld0[h] * f)
+            write(sfbo.sa_case_dir("d00", h), 1.6, ld0[h])
+            write(sfbo.sa_case_dir("s1e25", h), 1.6 * 1.02, ld0[h] * sa_factor)
+        out = sfbo.verify_sa_report()
+        assert out["positive"] is expect
+        assert out["LD_gain_sst"]["0.2"] == pytest.approx(0.06)
+        assert out["LD_gain_sa"]["0.2"] == pytest.approx(sa_factor - 1)
+        assert out["feasible_vs_sa_baseline"]
